@@ -1,0 +1,275 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GLASS HARBOR — Meltwater Curling</title>
+<style>html,body{margin:0;background:#07131d;height:100%;overflow:hidden;font-family:Georgia,serif}canvas{display:block;margin:auto}</style></head>
+<body><canvas id="c" width="1280" height="800"></canvas>
+<script>
+"use strict";
+const cv=document.getElementById('c'),x=cv.getContext('2d');
+const W=1280,H=800,DEMO=new URLSearchParams(location.search).has('demo');
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),lerp=(a,b,t)=>a+(b-a)*t;
+let seed=987654321; const rnd=()=>{seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff};
+const SHEETS=[
+ {name:"Glass Harbor",ice:"#cfe8ef",deep:"#8fc3d4",accent:"#0e7490",sky:"#0b2a3a"},
+ {name:"Lantern Fjord",ice:"#e6e2cf",deep:"#c9bd93",accent:"#b45309",sky:"#2a1e0b"},
+ {name:"Violet Basin",ice:"#ddd6f3",deep:"#a99bd6",accent:"#6d28d9",sky:"#1e1038"},
+ {name:"Copper Shoal",ice:"#f0ddd2",deep:"#d3a58c",accent:"#9a3412",sky:"#33160b"},
+ {name:"Midnight Quay",ice:"#b9cbe0",deep:"#6f8fb3",accent:"#1d4ed8",sky:"#050d1f"}];
+const SKIPS=[
+ {name:"Mara Venn",title:"the Patient Tide",skill:.55,aggro:.25,col:"#2563eb"},
+ {name:"Old Tobin",title:"the Guard Keeper",skill:.65,aggro:.4,col:"#7c3aed"},
+ {name:"Sable Iko",title:"the Takeout Artist",skill:.75,aggro:.75,col:"#db2777"},
+ {name:"Captain Rhea",title:"the Glass Admiral",skill:.87,aggro:.6,col:"#b91c1c"}];
+const CARDS=[
+ {n:"Waxed Brooms",d:"+60% sweep power this end",f:()=>G.sweepPow*=1.6},
+ {n:"Heavy Granite",d:"your stones hit 35% harder",f:()=>G.heavy=1.35},
+ {n:"Warm Current",d:"melt channels steer twice as hard",f:()=>G.chanPow*=2},
+ {n:"Second Wind",d:"sweep stamina refills instantly",f:()=>G.stamina=1},
+ {n:"True Ice",d:"frost patches cannot slow you",f:()=>G.trueIce=true},
+ {n:"Harbor Lights",d:"aim guide shows full predicted path",f:()=>G.longGuide=true}];
+const HOUSE={x:1010,y:400,r:150},HACK={x:170,y:400};
+let G;
+function newMatch(rival){G={screen:'play',rival,sheet:SHEETS[rival%5],end:1,ends:4,score:[0,0],hammer:1,
+ stones:[],thrown:[0,0],turn:0,phase:'aim',angle:0,power:.62,curl:1,stamina:1,sweepPow:1,heavy:1,chanPow:1,
+ trueIce:false,longGuide:false,channels:[],frost:[],trail:[],msg:'',msgT:0,cardPick:null,shake:0,time:0,
+ wins:+(localStorage.getItem('gh-wins')||0),shotLog:[]};newEnd(true);}
+function newEnd(first){G.stones=[];G.thrown=[0,0];G.channels=[];G.trail=[];G.stamina=1;
+ G.sweepPow=1;G.heavy=1;G.chanPow=1;G.trueIce=false;G.longGuide=false;
+ G.frost=[];for(let i=0;i<7;i++)G.frost.push({x:380+rnd()*520,y:150+rnd()*500,r:34+rnd()*46});
+ G.turn=G.hammer===0?1:0; // non-hammer throws first
+ if(!first){G.cardPick=[...CARDS].sort(()=>rnd()-.5).slice(0,3);G.phase='card';}
+ else G.phase='aim';
+ say('End '+G.end+' — '+(G.hammer===0?'you hold the hammer':'rival holds the hammer'));}
+function say(m){G.msg=m;G.msgT=4;}
+let AC=null;function beep(f,d=.12,type='sine',g=.05){try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const o=AC.createOscillator(),v=AC.createGain();o.type=type;o.frequency.value=f;v.gain.setValueAtTime(g,AC.currentTime);
+ v.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.connect(v).connect(AC.destination);o.start();o.stop(AC.currentTime+d);}catch(e){}}
+function throwStone(team,ang,pow,curl){const sp=260+pow*560;
+ G.stones.push({x:HACK.x,y:HACK.y,vx:Math.cos(ang)*sp,vy:Math.sin(ang)*sp,team,curl,moving:true,r:17,spin:0});
+ G.thrown[team]++;G.phase='slide';G.trail=[];beep(team?220:330,.18,'triangle',.06);}
+function aiThrow(){const s=SKIPS[G.rival];const mine=G.stones.filter(o=>o.team===1),theirs=G.stones.filter(o=>o.team===0);
+ let tx=HOUSE.x+(rnd()-.5)*60,ty=HOUSE.y+(rnd()-.5)*90,pow=.60+rnd()*.08;
+ const best=theirs.filter(o=>dist(o,HOUSE)<HOUSE.r).sort((a,b)=>dist(a,HOUSE)-dist(b,HOUSE))[0];
+ if(best&&rnd()<s.aggro){tx=best.x;ty=best.y;pow=.78+rnd()*.12;} // takeout
+ else if(mine.length&&rnd()<.4){tx=HOUSE.x-190;ty=HOUSE.y+(rnd()-.5)*160;pow=.46+rnd()*.06;} // guard
+ const err=(1-s.skill)*.05,ang=Math.atan2(ty-HACK.y,tx-HACK.x)+(rnd()-.5)*err;
+ throwStone(1,ang,clamp(pow+(rnd()-.5)*(1-s.skill)*.12,.3,1),rnd()<.5?-1:1);}
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function physics(dt){let any=false;
+ for(const s of G.stones){if(!s.moving)continue;any=true;const sp=Math.hypot(s.vx,s.vy);
+  if(sp<7){s.moving=false;s.vx=s.vy=0;continue;}
+  // curl: perpendicular drift grows as stone slows
+  const curlA=s.curl*26*(1-sp/900);s.vx+=(-s.vy/sp)*curlA*dt;s.vy+=(s.vx/sp)*curlA*dt;
+  // melt channels steer + speed
+  for(const c of G.channels){if(Math.hypot(s.x-c.x,s.y-c.y)<30){
+    s.vx+=c.dx*G.chanPow*38*dt;s.vy+=c.dy*G.chanPow*38*dt;}}
+  let fr=62; // ice friction px/s^2
+  if(!(s.team===0&&G.trueIce))for(const f of G.frost)if(Math.hypot(s.x-f.x,s.y-f.y)<f.r)fr=150;
+  if(G.sweeping&&s.team===0&&G.stamina>0){fr=18;G.stamina=Math.max(0,G.stamina-dt*.22);
+    G.channels.push({x:s.x,y:s.y,dx:s.vx/sp,dy:s.vy/sp});if(G.channels.length>900)G.channels.shift();}
+  const ns=Math.max(0,sp-fr*dt);s.vx*=ns/sp;s.vy*=ns/sp;
+  s.x+=s.vx*dt;s.y+=s.vy*dt;s.spin+=sp*dt*.02;
+  if(s.y<96||s.y>704||s.x>1236){s.moving=false;s.out=true;}
+ }
+ // collisions
+ for(let i=0;i<G.stones.length;i++)for(let j=i+1;j<G.stones.length;j++){const a=G.stones[i],b=G.stones[j];
+  if(a.out||b.out)continue;const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy);
+  if(d>0&&d<a.r+b.r){const nx=dx/d,ny=dy/d,overlap=(a.r+b.r-d)/2;
+   a.x-=nx*overlap;a.y-=ny*overlap;b.x+=nx*overlap;b.y+=ny*overlap;
+   const p=(a.vx-b.vx)*nx+(a.vy-b.vy)*ny;if(p>0){const m=a.team===0?G.heavy:1;
+    a.vx-=p*nx/m;a.vy-=p*ny/m;b.vx+=p*nx*m;b.vy+=p*ny*m;a.moving=b.moving=true;beep(140,.08,'square',.04);G.shake=Math.min(6,p*.02);}}}
+ G.stones=G.stones.filter(s=>!s.out||s.moving);
+ if(G.phase==='slide'&&!G.stones.some(s=>s.moving))endShot();}
+function endShot(){const live=G.stones.filter(s=>!s.out);
+ const inHouse=live.filter(s=>dist(s,HOUSE)<=HOUSE.r).sort((a,b)=>dist(a,HOUSE)-dist(b,HOUSE));
+ G.shotLog.push(inHouse.length?(inHouse[0].team===0?'You sit shot':'Rival sits shot'):'House empty');
+ if(G.thrown[0]>=4&&G.thrown[1]>=4){scoreEnd();return;}
+ G.turn=1-G.turn;G.phase='aim';G.angle=0;G.power=.62;
+ if(G.turn===1&&!DEMO)setTimeout(()=>{if(G.phase==='aim'&&G.turn===1)aiThrow();},650);}
+function scoreEnd(){const live=G.stones.filter(s=>!s.out&&dist(s,HOUSE)<=HOUSE.r)
+  .sort((a,b)=>dist(a,HOUSE)-dist(b,HOUSE));
+ let pts=0,winner=-1;
+ if(live.length){winner=live[0].team;for(const s of live){if(s.team===winner)pts++;else break;}}
+ if(winner>=0){G.score[winner]+=pts;G.hammer=1-winner;}
+ say(winner<0?'Blank end — hammer stays':(winner===0?'You score '+pts+'!':SKIPS[G.rival].name+' scores '+pts));
+ beep(winner===0?660:196,.4,'triangle',.07);G.phase='endSummary';G.summaryT=0;}
+function nextEnd(){if(G.end>=G.ends){G.screen='matchEnd';
+  if(G.score[0]>G.score[1]){G.wins++;localStorage.setItem('gh-wins',G.wins);}
+  if(DEMO){/* stay */} return;}
+ G.end++;newEnd(false);}
+// input
+let mouse={x:700,y:400,down:false};
+cv.addEventListener('mousemove',e=>{const r=cv.getBoundingClientRect();
+ mouse.x=(e.clientX-r.left)*W/r.width;mouse.y=(e.clientY-r.top)*H/r.height;
+ if(G&&G.phase==='aim'&&G.turn===0)G.angle=clamp(Math.atan2(mouse.y-HACK.y,mouse.x-HACK.x),-.42,.42);});
+cv.addEventListener('mousedown',()=>{mouse.down=true;
+ if(!G)return;
+ if(G.screen==='title'){newMatch(G.rivalPick||0);return;}
+ if(G.screen==='matchEnd'){G.screen='title';return;}
+ if(G.phase==='card'){const i=Math.floor((mouse.x-240)/270);
+   if(i>=0&&i<3&&mouse.y>300&&mouse.y<520){G.cardPick[i].f();say(G.cardPick[i].n+' played');G.phase='aim';G.cardPick=null;
+     if(G.turn===1)setTimeout(aiThrow,600);}return;}
+ if(G.phase==='endSummary'){nextEnd();return;}
+ if(G.phase==='aim'&&G.turn===0){G.charging=true;G.chargeDir=1;}});
+addEventListener('mouseup',()=>{mouse.down=false;
+ if(G&&G.charging){G.charging=false;throwStone(0,G.angle,G.power,G.curl);}});
+addEventListener('keydown',e=>{if(!G)return;const k=e.key.toLowerCase();
+ if(G.screen==='title'&&['1','2','3','4'].includes(k)){newMatch(+k-1);return;}
+ if(k==='a')G.angle-=.01;if(k==='d')G.angle+=.01;
+ if(k==='w')G.power=clamp(G.power+.02,.25,1);if(k==='s')G.power=clamp(G.power-.02,.25,1);
+ if(k==='q')G.curl=-1;if(k==='e')G.curl=1;
+ if(k===' '&&G.phase==='aim'&&G.turn===0)throwStone(0,G.angle,G.power,G.curl);
+ if(k==='m')G.screen='title';});
+// drawing
+function rr(a,b,w,h,r){x.beginPath();x.roundRect(a,b,w,h,r);}
+function drawStone(s){x.save();x.translate(s.x,s.y);
+ x.fillStyle='rgba(0,0,0,.25)';x.beginPath();x.ellipse(3,5,s.r,s.r*.8,0,0,7);x.fill();
+ const g=x.createRadialGradient(-5,-6,3,0,0,s.r);g.addColorStop(0,'#f8fafc');g.addColorStop(1,'#94a3b8');
+ x.fillStyle=g;x.beginPath();x.arc(0,0,s.r,0,7);x.fill();x.strokeStyle='#475569';x.lineWidth=2;x.stroke();
+ x.strokeStyle=s.team===0?'#dc2626':SKIPS[G.rival].col;x.lineWidth=5;
+ x.beginPath();x.arc(0,0,s.r-6,s.spin,s.spin+4.2);x.stroke();
+ x.fillStyle=s.team===0?'#dc2626':SKIPS[G.rival].col;
+ x.beginPath();x.arc(0,0,5,0,7);x.fill();x.restore();}
+function draw(){const sh=G.sheet;x.fillStyle=sh.sky;x.fillRect(0,0,W,H);
+ x.save();if(G.shake>0){x.translate((rnd()-.5)*G.shake,(rnd()-.5)*G.shake);G.shake*=.85;}
+ // sheet
+ const g=x.createLinearGradient(0,80,0,720);g.addColorStop(0,sh.ice);g.addColorStop(1,sh.deep);
+ x.fillStyle=g;rr(40,80,1200,640,26);x.fill();x.strokeStyle=sh.accent;x.lineWidth=4;x.stroke();
+ // lane lines + hog lines
+ x.strokeStyle='rgba(255,255,255,.55)';x.lineWidth=2;
+ for(const yy of[200,400,600]){x.beginPath();x.moveTo(60,yy);x.lineTo(1220,yy);x.stroke();}
+ x.strokeStyle='rgba(220,38,38,.7)';x.lineWidth=5;
+ for(const xx of[330,860]){x.beginPath();x.moveTo(xx,86);x.lineTo(xx,714);x.stroke();}
+ // frost patches
+ for(const f of G.frost){x.fillStyle='rgba(255,255,255,.5)';x.beginPath();
+  x.ellipse(f.x,f.y,f.r,f.r*.62,.4,0,7);x.fill();
+  x.fillStyle='rgba(100,150,180,.5)';x.font='16px Georgia';x.fillText('❄',f.x-8,f.y+5);}
+ // melt channels (brush trail that persists)
+ x.strokeStyle='rgba(14,165,233,.55)';x.lineWidth=13;x.lineCap='round';
+ x.beginPath();let started=false;
+ for(const c of G.channels){if(!started){x.moveTo(c.x,c.y);started=true;}else x.lineTo(c.x,c.y);}
+ if(started)x.stroke();
+ x.strokeStyle='rgba(255,255,255,.8)';x.lineWidth=3;x.stroke();
+ // house
+ const rings=[[150,'#2563eb'],[112,'#f8fafc'],[74,'#dc2626'],[36,'#f8fafc']];
+ for(const[r,c]of rings){x.fillStyle=c;x.beginPath();x.arc(HOUSE.x,HOUSE.y,r,0,7);x.fill();}
+ x.fillStyle='#111827';x.beginPath();x.arc(HOUSE.x,HOUSE.y,7,0,7);x.fill();
+ // hack
+ x.fillStyle='#334155';rr(HACK.x-26,HACK.y-8,52,16,6);x.fill();
+ // aim guide (simulated predicted path incl. curl)
+ if(G.phase==='aim'&&G.turn===0){let px=HACK.x,py=HACK.y,sp=260+G.power*560;
+  let vx=Math.cos(G.angle)*sp,vy=Math.sin(G.angle)*sp;
+  x.fillStyle='rgba(220,38,38,.85)';
+  const steps=G.longGuide?240:110;
+  for(let i=0;i<steps;i++){const s2=Math.hypot(vx,vy);if(s2<8)break;
+   const ca=G.curl*26*(1-s2/900);vx+=(-vy/s2)*ca*.05;vy+=(vx/s2)*ca*.05;
+   const ns=Math.max(0,s2-62*.05);vx*=ns/s2;vy*=ns/s2;px+=vx*.05;py+=vy*.05;
+   if(i%4===0){x.beginPath();x.arc(px,py,4,0,7);x.fill();}}
+  // power meter
+  x.fillStyle='rgba(0,0,0,.55)';rr(70,640,300,34,10);x.fill();
+  x.fillStyle=G.power>.85?'#ef4444':G.power>.6?'#f59e0b':'#22c55e';
+  rr(76,646,288*G.power,22,8);x.fill();
+  x.fillStyle='#fff';x.font='bold 17px Georgia';
+  x.fillText('POWER '+Math.round(G.power*100)+'%   curl '+(G.curl<0?'◀ left':'right ▶'),82,662);}
+ for(const s of G.stones)if(!s.out)drawStone(s);
+ // broom while sweeping
+ if(G.sweeping){const s=G.stones.find(o=>o.moving&&o.team===0);
+  if(s){x.save();x.translate(s.x+34,s.y-26);x.rotate(.7+Math.sin(G.time*22)*.35);
+   x.fillStyle='#92400e';x.fillRect(-4,-52,8,58);
+   x.fillStyle='#f59e0b';for(let i=-3;i<4;i++)x.fillRect(i*5-2,4,4,26);x.restore();}}
+ x.restore();
+ // HUD
+ x.fillStyle='rgba(4,20,32,.88)';rr(40,14,1200,54,14);x.fill();
+ x.fillStyle='#fde68a';x.font='bold 27px Georgia';x.textAlign='left';
+ x.fillText('⚓ GLASS HARBOR',58,50);
+ x.fillStyle='#fff';x.font='bold 23px Georgia';
+ x.fillText('YOU '+G.score[0]+'  —  '+G.score[1]+' '+SKIPS[G.rival].name.toUpperCase(),430,50);
+ x.fillStyle='#7dd3fc';x.font='bold 21px Georgia';
+ x.fillText('END '+G.end+'/'+G.ends+'   HAMMER '+(G.hammer===0?'🔨 YOU':'🔨 RIVAL'),920,50);
+ // stones remaining pips + stamina
+ for(let i=0;i<4;i++){x.fillStyle=i<4-G.thrown[0]?'#ef4444':'rgba(255,255,255,.25)';
+  x.beginPath();x.arc(90+i*30,748,11,0,7);x.fill();
+  x.fillStyle=i<4-G.thrown[1]?SKIPS[G.rival].col:'rgba(255,255,255,.25)';
+  x.beginPath();x.arc(1150+i*30,748,11,0,7);x.fill();}
+ x.fillStyle='rgba(0,0,0,.5)';rr(470,736,340,22,10);x.fill();
+ x.fillStyle='#38bdf8';rr(474,740,332*G.stamina,14,7);x.fill();
+ x.fillStyle='#fff';x.font='15px Georgia';x.textAlign='center';
+ x.fillText('SWEEP STAMINA — hold mouse / Shift while your stone slides',640,752);x.textAlign='left';
+ if(G.msgT>0){x.fillStyle='rgba(4,20,32,.85)';rr(340,96,600,44,12);x.fill();
+  x.fillStyle='#fef3c7';x.font='bold 24px Georgia';x.textAlign='center';
+  x.fillText(G.msg,640,126);x.textAlign='left';}
+ x.fillStyle='rgba(255,255,255,.85)';x.font='16px Georgia';
+ x.fillText(G.sheet.name+' · melt channels steer later stones · frost ❄ slows · Q/E curl · hold-release throw',58,786);
+ if(G.phase==='card')drawCards();
+ if(G.phase==='endSummary')drawSummary();
+ if(G.screen==='title')drawTitle();
+ if(G.screen==='matchEnd')drawMatchEnd();}
+function drawCards(){x.fillStyle='rgba(3,12,22,.72)';x.fillRect(0,0,W,H);
+ x.fillStyle='#fde68a';x.font='bold 38px Georgia';x.textAlign='center';
+ x.fillText('⚓ Choose a harbor card for end '+G.end,640,240);
+ G.cardPick.forEach((c,i)=>{const bx=240+i*270;
+  x.fillStyle='#fef9ec';rr(bx,300,240,220,18);x.fill();x.strokeStyle='#b45309';x.lineWidth=3;x.stroke();
+  x.fillStyle='#7c2d12';x.font='bold 25px Georgia';x.fillText(c.n,bx+120,370);
+  x.fillStyle='#44403c';x.font='19px Georgia';
+  c.d.split(' ').reduce((rows,w)=>{if((rows[rows.length-1]+' '+w).length>22)rows.push(w);
+    else rows[rows.length-1]+=' '+w;return rows;},[''])
+   .forEach((r,j)=>x.fillText(r,bx+120,415+j*26));});
+ x.textAlign='left';}
+function drawSummary(){x.fillStyle='rgba(3,12,22,.6)';x.fillRect(0,0,W,H);
+ x.fillStyle='#fef3c7';x.font='bold 52px Georgia';x.textAlign='center';
+ x.fillText(G.msg,640,360);x.font='26px Georgia';x.fillStyle='#fff';
+ x.fillText('Score  YOU '+G.score[0]+' — '+G.score[1]+' '+SKIPS[G.rival].name+'   ·   click to continue',640,420);
+ x.textAlign='left';}
+function drawTitle(){x.fillStyle='rgba(3,14,24,.88)';x.fillRect(0,0,W,H);
+ x.textAlign='center';x.fillStyle='#7dd3fc';x.font='bold 74px Georgia';
+ x.fillText('⚓ GLASS HARBOR',640,170);
+ x.fillStyle='#fef3c7';x.font='italic 27px Georgia';
+ x.fillText('Meltwater curling — every sweep carves a channel that steers the next stone',640,220);
+ x.fillStyle='#fff';x.font='22px Georgia';
+ x.fillText('5 sheets · 4 rival skips · 4 ends a match · 6 harbor cards · frost, channels & takeouts',640,268);
+ SKIPS.forEach((s,i)=>{const bx=190+i*240;
+  x.fillStyle='rgba(255,255,255,.09)';rr(bx,330,210,230,18);x.fill();
+  x.strokeStyle=s.col;x.lineWidth=3;x.stroke();
+  x.fillStyle=s.col;x.beginPath();x.arc(bx+105,410,42,0,7);x.fill();
+  x.fillStyle='#fff';x.font='bold 34px Georgia';x.fillText(s.name[0],bx+105,423);
+  x.font='bold 23px Georgia';x.fillText(s.name,bx+105,492);
+  x.font='italic 17px Georgia';x.fillStyle='#cbd5e1';x.fillText(s.title,bx+105,520);
+  x.font='bold 19px Georgia';x.fillStyle='#fde68a';x.fillText('press '+(i+1),bx+105,548);});
+ x.fillStyle='#e2e8f0';x.font='20px Georgia';
+ x.fillText('Aim with mouse · hold & release to throw · Q/E curl · hold mouse while sliding to sweep',640,640);
+ x.fillText('Tournament wins so far: '+G.wins,640,682);x.textAlign='left';}
+function drawMatchEnd(){x.fillStyle='rgba(3,14,24,.85)';x.fillRect(0,0,W,H);x.textAlign='center';
+ const won=G.score[0]>G.score[1];
+ x.fillStyle=won?'#fde68a':'#fca5a5';x.font='bold 64px Georgia';
+ x.fillText(won?'🏆 HARBOR CHAMPION':'The tide takes this one',640,320);
+ x.fillStyle='#fff';x.font='30px Georgia';
+ x.fillText('YOU '+G.score[0]+' — '+G.score[1]+' '+SKIPS[G.rival].name,640,390);
+ x.font='22px Georgia';x.fillText('click for the rival ladder',640,450);x.textAlign='left';}
+// demo: staged stones + channel for screenshots
+function stageDemo(){newMatch(2);G.end=3;G.score=[3,2];G.hammer=0;G.thrown=[3,3];
+ G.stones=[{x:1002,y:386,vx:0,vy:0,team:0,curl:1,moving:false,r:17,spin:1},
+  {x:1044,y:428,vx:0,vy:0,team:1,curl:-1,moving:false,r:17,spin:2},
+  {x:962,y:452,vx:0,vy:0,team:0,curl:1,moving:false,r:17,spin:3},
+  {x:826,y:352,vx:0,vy:0,team:1,curl:1,moving:false,r:17,spin:0},
+  {x:700,y:470,vx:0,vy:0,team:0,curl:-1,moving:false,r:17,spin:4},
+  {x:1086,y:352,vx:0,vy:0,team:1,curl:1,moving:false,r:17,spin:5}];
+ for(let i=0;i<130;i++){const t=i/130;G.channels.push(
+  {x:240+t*740,y:430-Math.sin(t*3.1)*46,dx:1,dy:-.1});}
+ G.phase='aim';G.turn=0;G.angle=-.03;G.power=.68;say('End 3 — you sit shot, hammer yours');}
+G={screen:'title',rival:0,sheet:SHEETS[0],end:1,ends:4,score:[0,0],hammer:0,stones:[],thrown:[0,0],
+ turn:0,phase:'aim',angle:0,power:.6,curl:1,stamina:1,channels:[],frost:[],msg:'',msgT:0,shake:0,time:0,
+ wins:+(localStorage.getItem('gh-wins')||0)};
+const DM=new URLSearchParams(location.search).get('demo');
+if(DM==='1'||DM==='card'||DM==='end')stageDemo();
+if(DM==='card'){G.phase='card';G.cardPick=CARDS.slice(0,3);}
+if(DM==='end'){G.phase='endSummary';G.msg='You score 2!';}
+let last=performance.now(),keys={};
+addEventListener('keydown',e=>keys[e.key]=true);addEventListener('keyup',e=>keys[e.key]=false);
+function frame(now){const dt=Math.min(.033,(now-last)/1000);last=now;G.time+=dt;
+ if(G.msgT>0)G.msgT-=dt;
+ G.sweeping=(mouse.down||keys['Shift'])&&G.phase==='slide';
+ if(G.charging){G.power+=G.chargeDir*dt*.9;if(G.power>=1||G.power<=.25)G.chargeDir*=-1;
+  G.power=clamp(G.power,.25,1);}
+ if(G.phase==='slide')physics(dt);
+ draw();requestAnimationFrame(frame);}
+requestAnimationFrame(frame);
+</script></body></html>
